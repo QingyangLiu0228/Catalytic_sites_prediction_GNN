@@ -1,0 +1,9 @@
+# ============================================================================
+# Train on setB with the legacy embedding dump (layer 33 only).
+# Merge example:
+#   python train.py --config configs/setB_train_layer33.yaml
+# ============================================================================
+
+dataset:
+  name: setB
+  esm_layer: 33

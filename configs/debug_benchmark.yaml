@@ -1,0 +1,8 @@
+# ============================================================================
+# Smoke-test config for benchmark_enzyme_nonenzyme.py.
+# Limits each of the enzyme + non-enzyme sets to a handful of proteins so
+# the full multi-seed run finishes in ~minutes instead of hours.
+# ============================================================================
+benchmark:
+  max_proteins_per_set: 5
+  batch_size: 32

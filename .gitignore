@@ -1,0 +1,23 @@
+__pycache__/
+*.pyc
+*.pyo
+
+# Run outputs
+Results/
+logs/
+
+# Model checkpoints + jsonl logs (in case you put them outside Results/)
+*.pt
+*.jsonl
+
+# Notebooks
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+*.swp
+*.swo
+
+# IDE
+.vscode/
+.idea/

@@ -1,0 +1,61 @@
+# ============================================================================
+# Test configuration for the GNN catalytic site predictor
+# ============================================================================
+# Used by test.py to evaluate a trained best_model_*.pt on the held-out
+# test set (setB_test by default). Inherits from default.yaml -- only the
+# fields below are overridden via utils.load_config(...).
+#
+# Launch:
+#   python test.py --config configs/test.yaml --run_dir Results/run_seed42
+#   python test.py --config configs/test.yaml --ckpt    Results/run_seed42/best_model_<stamp>.pt
+#
+# Outputs land in the same run_seed<seed>/ folder as the checkpoint:
+#   test_log_<stamp>.jsonl
+#   test_predictions_balanced_<stamp>.jsonl
+#   test_predictions_full_<stamp>.jsonl
+#   test_threshold_table_<stamp>.txt
+# ============================================================================
+
+# ---- Dataset --------------------------------------------------------------
+# Only the test split matters for test.py (train/val are skipped via test_only=True).
+# Override esm_layer here if your test ESM dump is layer 33 vs 36.
+dataset:
+  esm_layer: 36
+
+  test:
+    pdb_dir:   /data/data3/conglab/s441865/dataset/setB_test/
+    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setB_test_3B36/
+    label_csv: /data/data3/conglab/s441865/dataset/setB_test_catalytic_sites.csv
+    label_sep: ","
+    label_has_header: true
+    name: setB
+
+# ---- Graph construction (must match training) -----------------------------
+graph:
+  distance_threshold: 10.0
+  graph_type: full
+
+# ---- Model (must match the checkpoint's architecture) ---------------------
+model:
+  model_type: gat
+  in_channels: 2560
+  hidden_channels: 128
+  out_channels: 2
+  dropout: 0.3
+  heads: 4
+
+# ---- Test-time knobs (read by test.py via cfg.training.*) -----------------
+training:
+  test_batch_size: 64
+  threshold: 0.5         # threshold-based metrics; AUROC/AUPRC are threshold-free
+  k_neg: 10              # negatives per positive in the 'balanced' test subset
+  pos_weight: 20.0       # only used to build the loss for reporting
+
+# ---- Logging --------------------------------------------------------------
+logging:
+  results_dir: Results
+
+# ---- Debug ----------------------------------------------------------------
+debug:
+  enabled: false
+  max_proteins: null     # int -> truncate test pdb_files for a quick smoke test

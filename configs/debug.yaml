@@ -1,0 +1,13 @@
+# ============================================================================
+# Debug configuration: tiny end-to-end smoke test (~minutes on 1 GPU)
+# ============================================================================
+# Only the fields below are overridden -- everything else is inherited from
+# default.yaml via utils.load_config().
+
+training:
+  seeds: [42]
+  num_epochs: 1
+
+debug:
+  enabled: true
+  max_proteins: 5

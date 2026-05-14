@@ -1,0 +1,100 @@
+# ============================================================================
+# Default configuration for GNN catalytic site prediction (single GPU, no DDP)
+# ============================================================================
+#
+# Override only the fields you want to change in a separate YAML under
+# configs/. utils.load_config() merges your file on top of this one.
+
+# ---- Dataset --------------------------------------------------------------
+dataset:
+  name: setA            # setA | setB
+
+  # ESM-2 3B representation index (0..36). Must exist in every ``.pt`` under
+  # each ``esm_dir`` named below for the splits you actually use (train/
+  # val / test / benchmark). Many ``*_3B36`` dumps only store layer 36;
+  # ``code/esm2_embeddings_setB/`` typically stores only layer 33 — use
+  # ``esm_layer: 33`` when training on that path, or override in a small yaml.
+  esm_layer: 36
+
+  setA:
+    pdb_dir:   /data/data3/conglab/s441865/prepare_mcat_training/step12_pdbs/
+    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setA_train_3B36/
+    label_csv: /data/data3/conglab/s441865/prepare_mcat_training/step12_catalytic_sites
+    label_sep: "\t"
+    label_has_header: false
+
+  setB:
+    pdb_dir:   /data/data3/conglab/s441865/dataset/setB_train/
+    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setB_train_3B36/
+    label_csv: /data/data3/conglab/s441865/dataset/setB_train_catalytic_sites.csv
+    label_sep: ","
+    label_has_header: true
+
+  test:
+    pdb_dir:   /data/data3/conglab/s441865/dataset/setB_test/
+    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setB_test_3B36/
+    label_csv: /data/data3/conglab/s441865/dataset/setB_test_catalytic_sites.csv
+    label_sep: ","
+    label_has_header: true
+    name: setB          # filename convention used inside the test set
+
+# ---- Graph construction ---------------------------------------------------
+graph:
+  distance_threshold: 10.0
+  graph_type: full      # full | partial
+
+# ---- Model ---------------------------------------------------------------
+model:
+  model_type: gat       # gat | gcn
+  in_channels: 2560
+  hidden_channels: 128
+  out_channels: 2
+  dropout: 0.3
+  heads: 4              # ignored for GCN
+
+# ---- Training ------------------------------------------------------------
+training:
+  seeds: [42, 123, 2026]
+  num_epochs: 20
+  train_batch_size: 32
+  val_batch_size: 32
+  test_batch_size: 32
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  k_neg: 10
+  pos_weight: 20.0
+  val_split: 0.1        # protein-level
+  threshold: 0.5
+
+# ---- Logging -------------------------------------------------------------
+logging:
+  results_dir: Results
+  log_every_n_batches: 10
+
+# ---- Enzyme vs non-enzyme protein-level benchmark ------------------------
+# Used by benchmark_enzyme_nonenzyme.py to score every Results/run_seed*/
+# checkpoint on the same protein-level classification task and aggregate
+# per-seed AUROC / AUPRC into Results/benchmark_enzyme_nonenzyme_summary.json.
+benchmark:
+  enzyme:
+    name: setB              # filename convention: <acc>.pdb + sp|<acc>|esm.pt, chain A
+    pdb_dir:   /data/data3/conglab/s441865/dataset/setB_test/
+    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setB_test_3B36/
+    fasta:     /data/data3/conglab/s441865/dataset/setB_test.fasta   # null = use all .pdb in pdb_dir
+  non_enzyme:
+    name: setB
+    pdb_dir:   /data/data1/conglab/qcong/for/rongqing/prepare_uniprot_training/step17_pdbs/
+    # On-disk files here are typically layer 33 only. If ``dataset.esm_layer`` is 36,
+    # either generate layer-36 ESM for this set or pass a YAML override with ``esm_layer: 33``
+    # plus matching ``esm_dir`` paths for *all* benchmark splits (enzyme + non-enzyme).
+    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_non_enzyme_3B36/
+    fasta:     /data/data1/conglab/qcong/for/rongqing/prepare_uniprot_training/step14_sample_seqs.fa
+  batch_size: 64
+  thresholds: [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80,
+               0.90, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99]
+  max_proteins_per_set: null   # int -> truncate each set for a quick smoke test
+
+# ---- Debug mode ----------------------------------------------------------
+debug:
+  enabled: false
+  max_proteins: null    # null = no truncation
