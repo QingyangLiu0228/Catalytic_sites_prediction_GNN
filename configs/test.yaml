@@ -23,9 +23,10 @@ dataset:
   esm_layer: 36
 
   test:
-    pdb_dir:   /data/data3/conglab/s441865/dataset/setB_test/
-    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setB_test_3B36/
-    label_csv: /data/data3/conglab/s441865/dataset/setB_test_catalytic_sites.csv
+    pdb_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_test/
+    esm_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/esm2_embeddings_setB_test_3B36/
+    esm650m_dir: /project/SCCC/Cong_lab/s441865/Catalytic/dataset/esm2_embeddings_setB_test_650M33/
+    label_csv: /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_test_catalytic_sites.csv
     label_sep: ","
     label_has_header: true
     name: setB

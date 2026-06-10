@@ -138,7 +138,8 @@ def evaluate_full(model,
             continue
         batch = batch.to(device)
 
-        logits = model(batch.x, batch.edge_index, batch.batch)
+        logits = model(batch.x, batch.edge_index, batch.batch,
+                       mionic=getattr(batch, "mionic", None))
         loss = criterion(logits, batch.y)
 
         probs = F.softmax(logits, dim=1)[:, 1]

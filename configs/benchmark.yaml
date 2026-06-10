@@ -12,15 +12,15 @@
 
 # ---- Which checkpoints to test ---------------------------------------------
 seeds: [42, 123, 2026]              # one trained model per seed (ignored if checkpoint_paths set)
-results_dir: /data/data3/conglab/s441865/code/Catalytic_sites_setA_3dcnn/results
+results_dir: /project/SCCC/Cong_lab/s441865/Catalytic/Catalytic_sites_setA_3dcnn/results
 
 # Optional: exact best_model_*.pt files list (recommended when multiple dated
 # checkpoints live under each run_seed*/). When omitted, the script chooses the
 # newest best_model_*.pt by mtime in each run dir.
 # checkpoint_paths:
-#   - /data/data3/conglab/s441865/code/Catalytic_sites_setA_3dcnn/results/run_seed42/best_model_20260423_013224.pt
-#   - /data/data3/conglab/s441865/code/Catalytic_sites_setA_3dcnn/results/run_seed123/best_model_20260423_051132.pt
-#   - /data/data3/conglab/s441865/code/Catalytic_sites_setA_3dcnn/results/run_seed2026/best_model_20260423_085019.pt
+#   - /project/SCCC/Cong_lab/s441865/Catalytic/results/run_seed42/best_model_20260426_012131.pt
+#   - /project/SCCC/Cong_lab/s441865/Catalytic/results/run_seed123/best_model_20260426_064359.pt
+#   - /project/SCCC/Cong_lab/s441865/Catalytic/results/run_seed2026/best_model_20260426_120716.pt
 
 # ---- Feature extraction (must match training!) -----------------------------
 # IMPORTANT:
@@ -38,15 +38,15 @@ benchmark:
   enzyme:
     # setB_test (held-out enzymes), setB-style filenames:
     #   <acc>.pdb     and     sp|<acc>|esm.pt        (no chain suffix)
-    pdb_dir:   /data/data3/conglab/s441865/dataset/setB_test/
-    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setB_test_3B36/
-    fasta:     /data/data3/conglab/s441865/dataset/setB_test.fasta
+    pdb_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_test/
+    esm_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/esm2_embeddings_setB_test_3B36/
+    fasta:     /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_test.fasta
     chain:     A
   non_enzyme:
     # Curated non-enzyme set (Q. Cong's prepare_uniprot_training pipeline)
-    pdb_dir:   /data/data1/conglab/qcong/for/rongqing/prepare_uniprot_training/step17_pdbs/
-    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_non_enzyme_3B36
-    fasta:     /data/data1/conglab/qcong/for/rongqing/prepare_uniprot_training/step14_sample_seqs.fa
+    pdb_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/step17_pdbs/
+    esm_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/esm2_embedding_not_enzyme/
+    fasta:     /project/SCCC/Cong_lab/s441865/Catalytic/dataset/step14_sample_seqs.fa
     chain:     A
   batch_size: 8                     # per-PDB residue batch (each voxel ~80 MB on float32)
   thresholds: [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80,

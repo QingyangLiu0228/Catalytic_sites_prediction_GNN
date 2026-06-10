@@ -42,8 +42,14 @@ class ImprovedGNN(nn.Module):
                  hidden_channels: int = 256,
                  out_channels: int = 2,
                  dropout: float = 0.3,
+                 mionic_dim: int = 0,
                  **_unused):  # accept and ignore GAT-only kwargs like heads
         super().__init__()
+
+        # M-Ionic metal features are concatenated to the focal-node embedding
+        # just before the classifier head. mionic_dim == 0 -> baseline (the
+        # classifier input width is unchanged, so weights are bit-identical).
+        self.mionic_dim = mionic_dim
 
         self.input_proj = nn.Sequential(
             nn.Linear(in_channels, 1024),
@@ -67,7 +73,7 @@ class ImprovedGNN(nn.Module):
         self.bn4 = nn.BatchNorm1d(hidden_channels)
 
         self.classifier = nn.Sequential(
-            nn.Linear(hidden_channels, hidden_channels // 2),
+            nn.Linear(hidden_channels + mionic_dim, hidden_channels // 2),
             nn.ReLU(),
             nn.Dropout(dropout),
             nn.Linear(hidden_channels // 2, hidden_channels // 4),
@@ -78,7 +84,7 @@ class ImprovedGNN(nn.Module):
 
         self.dropout = dropout
 
-    def forward(self, x, edge_index, batch=None):
+    def forward(self, x, edge_index, batch=None, mionic=None):
         x = self.input_proj(x)
 
         identity = x
@@ -113,6 +119,10 @@ class ImprovedGNN(nn.Module):
         ])
         x = x[focal_idx]
 
+        # Late fusion: concat per-focal-residue M-Ionic metal features.
+        if self.mionic_dim > 0 and mionic is not None:
+            x = torch.cat([x, mionic.to(x.dtype).to(x.device)], dim=1)
+
         return self.classifier(x)
 
 
@@ -134,7 +144,8 @@ class ImprovedGAT(nn.Module):
                  hidden_channels: int = 256,
                  out_channels: int = 2,
                  dropout: float = 0.3,
-                 heads: int = 4):
+                 heads: int = 4,
+                 mionic_dim: int = 0):
         super().__init__()
 
         if hidden_channels % heads != 0:
@@ -142,6 +153,10 @@ class ImprovedGAT(nn.Module):
                 f"hidden_channels ({hidden_channels}) must be divisible by "
                 f"heads ({heads}) for GAT residual shape to match."
             )
+
+        # M-Ionic metal features are concatenated to the focal-node embedding
+        # just before the classifier head. mionic_dim == 0 -> baseline.
+        self.mionic_dim = mionic_dim
 
         self.input_proj = nn.Sequential(
             nn.Linear(in_channels, 1024),
@@ -172,7 +187,7 @@ class ImprovedGAT(nn.Module):
         self.bn4 = nn.BatchNorm1d(hidden_channels)
 
         self.classifier = nn.Sequential(
-            nn.Linear(hidden_channels, hidden_channels // 2),
+            nn.Linear(hidden_channels + mionic_dim, hidden_channels // 2),
             nn.ReLU(),
             nn.Dropout(dropout),
             nn.Linear(hidden_channels // 2, hidden_channels // 4),
@@ -183,7 +198,7 @@ class ImprovedGAT(nn.Module):
 
         self.dropout = dropout
 
-    def forward(self, x, edge_index, batch=None):
+    def forward(self, x, edge_index, batch=None, mionic=None):
         x = self.input_proj(x)
 
         identity = x
@@ -216,6 +231,10 @@ class ImprovedGAT(nn.Module):
         ])
         x = x[focal_idx]
 
+        # Late fusion: concat per-focal-residue M-Ionic metal features.
+        if self.mionic_dim > 0 and mionic is not None:
+            x = torch.cat([x, mionic.to(x.dtype).to(x.device)], dim=1)
+
         return self.classifier(x)
 
 
@@ -231,11 +250,21 @@ def build_model(cfg) -> nn.Module:
         "gcn" -> ImprovedGNN
     """
     mtype = cfg.model.model_type.lower()
+
+    # M-Ionic late-fusion width. Only widen the classifier when the feature is
+    # explicitly enabled; otherwise mionic_dim == 0 keeps the baseline model
+    # architecture (and weights) bit-identical.
+    mionic_dim = 0
+    mionic_cfg = getattr(cfg, "mionic", None)
+    if mionic_cfg is not None and getattr(mionic_cfg, "enabled", False):
+        mionic_dim = int(getattr(mionic_cfg, "dim", 0))
+
     common_kwargs = dict(
         in_channels=cfg.model.in_channels,
         hidden_channels=cfg.model.hidden_channels,
         out_channels=cfg.model.out_channels,
         dropout=cfg.model.dropout,
+        mionic_dim=mionic_dim,
     )
     if mtype == "gat":
         return ImprovedGAT(heads=cfg.model.heads, **common_kwargs)

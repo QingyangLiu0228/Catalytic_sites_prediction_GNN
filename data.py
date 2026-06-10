@@ -161,7 +161,9 @@ def build_residue_graph(pdb_file: str,
                         esm_dir: str,
                         dataset_name: str,
                         esm_layer: int,
-                        graph_type: str = "full"):
+                        graph_type: str = "full",
+                        mionic_cfg: dict = None,
+                        esm650m_dir: str = None):
     """Build per-residue micro-environment subgraphs for one protein.
 
     Args:
@@ -174,6 +176,11 @@ def build_residue_graph(pdb_file: str,
         esm_layer:         ESM-2 3B representation index (must exist in each .pt)
         graph_type:        "full" (all-pairs within sphere) or
                            "partial" (focal-only edges within sphere)
+        mionic_cfg:        None -> baseline (no M-Ionic). Otherwise a dict with
+                           keys ``enabled``, ``ckpt``, ``device`` controlling the
+                           frozen M-Ionic metal-feature side input.
+        esm650m_dir:       directory of precomputed ESM-2 650M layer-33 .pt files
+                           (only read when M-Ionic is enabled).
 
     Returns:
         list[Data]  — one PyG Data object per residue (focal at local index 0)
@@ -250,6 +257,43 @@ def build_residue_graph(pdb_file: str,
         dtype=torch.long,
     )
 
+    # ---- M-Ionic metal features (optional, late-fusion side input) ------
+    # Runs the frozen M-Ionic model once per protein (eager, main process).
+    # mionic_rows is aligned to res_ids with the *same* ``idx = res_id - 1``
+    # mapping as node_features, so focal residue i shares one index across the
+    # ESM-3B embedding, the ESM-650M/M-Ionic feature and the catalytic label.
+    mionic_rows = None
+    if mionic_cfg is not None and mionic_cfg.get("enabled", False):
+        import mionic_runtime as _mio
+
+        device = mionic_cfg.get("device", None)
+        if device is None:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        esm_stem = get_esm_stem(pdb_name, dataset_name)
+        try:
+            esm650 = _mio.load_esm650m_embeddings(esm650m_dir, esm_stem)
+        except FileNotFoundError:
+            print(f"[SKIP] M-Ionic: ESM-650M file not found for {pdb_name}")
+            return None
+        except Exception as e:
+            print(f"[SKIP] {pdb_name}: ESM-650M load error -- {e}")
+            return None
+
+        # Length guard mirroring the ESM-3B check above: M-Ionic feature rows
+        # are indexed by res_id-1, so they must cover [1, max_std_resid].
+        if max_rid_standard > esm650.shape[0]:
+            print(
+                f"[SKIP] {pdb_name}: max_std_resid={max_rid_standard} > "
+                f"ESM650_len={esm650.shape[0]} (M-Ionic)"
+            )
+            return None
+
+        model = _mio.get_mionic_model(
+            mionic_cfg["ckpt"], device, models_py=mionic_cfg.get("models_py"))
+        mionic_feat = _mio.compute_mionic_features(esm650, model, device)  # [L,22] 
+        mionic_rows = mionic_feat[idx]  # [N, 22], aligned with node_features
+        # L = full sequence length (ESM rows); N = CA-bearing PDB residues (N <= L); idx maps PDB resid (1-based) -> ESM row (0-based).
+
     # ---- Pairwise CA distance matrix (computed once) -------------------
     coord_tensor = torch.tensor(coords, dtype=torch.float32)
     diff = coord_tensor.unsqueeze(0) - coord_tensor.unsqueeze(1)  # [N, N, 3]
@@ -301,7 +345,7 @@ def build_residue_graph(pdb_file: str,
         edge_index = torch.tensor([edge_src, edge_dst], dtype=torch.long)
         edge_attr = torch.tensor(edge_attrs, dtype=torch.float32)
 
-        graphs.append(Data(
+        data_kwargs = dict(
             x=sub_x,
             edge_index=edge_index,
             edge_attr=edge_attr,
@@ -313,7 +357,14 @@ def build_residue_graph(pdb_file: str,
             res_id=int(res_ids[i]),
             res_name=str(res_names[i]),
             focal_idx=0,
-        ))
+        )
+        # Only attach the mionic kwarg when enabled, so baseline Data objects
+        # stay byte-identical to the pre-M-Ionic pipeline. Shape [1, 22] so PyG
+        # batches per-graph features into [num_graphs, 22] (cat dim 0).
+        if mionic_rows is not None:
+            data_kwargs["mionic"] = mionic_rows[i].unsqueeze(0)
+
+        graphs.append(Data(**data_kwargs))
 
     return graphs
 
@@ -338,13 +389,17 @@ class ResidueGraphDataset(TorchDataset):
                  esm_dir: str,
                  esm_layer: int,
                  graph_type: str = "full",
-                 verbose: bool = True):
+                 verbose: bool = True,
+                 mionic_cfg: dict = None,
+                 esm650m_dir: str = None):
         self.dataset_name = dataset_name
         self.pdb_dir = pdb_dir
         self.esm_dir = esm_dir
         self.esm_layer = esm_layer
         self.distance_threshold = distance_threshold
         self.graph_type = graph_type
+        self.mionic_cfg = mionic_cfg
+        self.esm650m_dir = esm650m_dir
 
         # Filter to those PDBs whose ESM file actually exists
         esm_dir_norm = str(esm_dir).rstrip("/") + "/"
@@ -384,6 +439,8 @@ class ResidueGraphDataset(TorchDataset):
                 dataset_name=dataset_name,
                 esm_layer=esm_layer,
                 graph_type=graph_type,
+                mionic_cfg=self.mionic_cfg,
+                esm650m_dir=self.esm650m_dir,
             )
             if result is not None:
                 self.graphs.extend(result)
@@ -498,11 +555,32 @@ def split_proteins_train_val(pdb_files: list, val_split: float, seed: int):
 # One-shot factory
 # ============================================================================
 
+def mionic_cfg_dict(cfg):
+    """Return a plain dict describing the M-Ionic side input, or None when the
+    feature is disabled (so the dataset path is byte-identical to baseline).
+
+    Kept as a dict (not the cfg Namespace) so build_residue_graph can use
+    ``.get(...)`` and stay decoupled from the config object.
+    """
+    m = getattr(cfg, "mionic", None)
+    if m is None or not getattr(m, "enabled", False):
+        return None
+    return {
+        "enabled": True,
+        "ckpt": getattr(m, "ckpt", None),
+        "models_py": getattr(m, "models_py", None),
+        "device": getattr(m, "device", None),
+        "dim": int(getattr(m, "dim", 22)),
+    }
+
+
 def _build_test_dataset(cfg):
     """Build only the held-out test dataset. Used by test.py to avoid
     re-building train/val (which can take >10 min on full setA)."""
     esm_layer = int(getattr(cfg.dataset, "esm_layer", 33))
     test_paths = cfg.dataset.test
+    mionic_cfg = mionic_cfg_dict(cfg)
+    test_esm650m_dir = getattr(test_paths, "esm650m_dir", None)
     test_pdbs = sorted(f for f in os.listdir(test_paths.pdb_dir) if f.endswith(".pdb"))
 
     if getattr(cfg.debug, "enabled", False):
@@ -528,11 +606,14 @@ def _build_test_dataset(cfg):
         esm_layer=esm_layer,
         graph_type=cfg.graph.graph_type,
         verbose=True,
+        mionic_cfg=mionic_cfg,
+        esm650m_dir=test_esm650m_dir,
     )
     return test_ds
 
 
-def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False):
+def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False,
+                                  skip_test: bool = None):
     """Return (train_ds, val_ds, test_ds) given a parsed config namespace.
 
     Honours cfg.debug.enabled / cfg.debug.max_proteins by truncating
@@ -540,10 +621,16 @@ def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False):
 
     If test_only=True, returns (None, None, test_ds) -- skips the expensive
     train/val graph construction. Use this in test.py.
+
+    If skip_test=True (default for train.py via cfg.training.skip_test),
+    returns test_ds=None and skips building the held-out test graphs.
     """
     if test_only:
         print("\n=== Building test dataset (test_only=True) ===")
         return None, None, _build_test_dataset(cfg)
+
+    if skip_test is None:
+        skip_test = bool(getattr(cfg.training, "skip_test", True))
 
     esm_layer = int(getattr(cfg.dataset, "esm_layer", 33))
 
@@ -561,6 +648,9 @@ def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False):
     label_csv = ds_paths.label_csv
     label_sep = ds_paths.label_sep
     label_has_header = ds_paths.label_has_header
+
+    mionic_cfg = mionic_cfg_dict(cfg)
+    train_esm650m_dir = getattr(ds_paths, "esm650m_dir", None)
 
     # ---- list pdbs, optionally truncate for debug ----------------------
     all_pdbs = sorted(f for f in os.listdir(pdb_dir) if f.endswith(".pdb"))
@@ -597,6 +687,8 @@ def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False):
         esm_layer=esm_layer,
         graph_type=cfg.graph.graph_type,
         verbose=True,
+        mionic_cfg=mionic_cfg,
+        esm650m_dir=train_esm650m_dir,
     )
 
     print("\n=== Building val dataset ===")
@@ -610,9 +702,15 @@ def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False):
         esm_layer=esm_layer,
         graph_type=cfg.graph.graph_type,
         verbose=True,
+        mionic_cfg=mionic_cfg,
+        esm650m_dir=train_esm650m_dir,
     )
 
-    # ---- Test dataset (always setB-format paths) -----------------------
+    # ---- Test dataset (setB_test; optional during training) ------------
+    if skip_test:
+        print("\n=== Skipping test dataset (skip_test=True) ===")
+        return train_ds, val_ds, None
+
     print("\n=== Building test dataset ===")
     test_ds = _build_test_dataset(cfg)
 

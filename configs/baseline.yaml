@@ -1,0 +1,12 @@
+# ============================================================================
+# Baseline experiment: GNN without M-Ionic metal features.
+# ============================================================================
+# Everything else is inherited from default.yaml. This is the control arm for
+# the M-Ionic A/B comparison: same seeds, same data, mionic disabled, separate
+# Results dir so artifacts never collide with the metal_mionic arm.
+
+mionic:
+  enabled: false
+
+logging:
+  results_dir: Results/baseline

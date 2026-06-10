@@ -1,0 +1,16 @@
+# ============================================================================
+# M-Ionic experiment: GNN + frozen M-Ionic metal features (22-d late fusion).
+# ============================================================================
+# Concatenates 11 metal-binding sigmoid probabilities + 11 binary predictions
+# (ions CA CO CU FE2 FE MG MN PO4 SO4 ZN null) onto the focal-node embedding
+# before the classifier head. Requires the ESM-2 650M layer-33 dumps referenced
+# by dataset.*.esm650m_dir (see scripts/dump_esm650m.slurm).
+#
+# Inherits seeds/data/model from default.yaml; only the switch + Results dir
+# change, so this is a clean A/B against configs/baseline.yaml.
+
+mionic:
+  enabled: true
+
+logging:
+  results_dir: Results/metal_mionic

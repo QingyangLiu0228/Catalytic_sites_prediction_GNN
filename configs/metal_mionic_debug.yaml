@@ -1,0 +1,19 @@
+# ============================================================================
+# M-Ionic smoke test: tiny end-to-end run with metal features enabled.
+# ============================================================================
+# Use this to verify the M-Ionic path wires up (batch.mionic shape [B, 22],
+# classifier input == hidden + 22) before launching a full run.
+
+mionic:
+  enabled: true
+
+training:
+  seeds: [42]
+  num_epochs: 1
+
+debug:
+  enabled: true
+  max_proteins: 5
+
+logging:
+  results_dir: Results/metal_mionic_debug

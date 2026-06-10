@@ -67,7 +67,7 @@ from sklearn.metrics import (
 )
 from torch_geometric.loader import DataLoader
 
-from data import build_residue_graph
+from data import build_residue_graph, mionic_cfg_dict
 from gnn import build_model
 from utils import (
     dict_to_namespace,
@@ -221,6 +221,8 @@ def infer_one_pdb_for_all_models(
         dataset_name=set_cfg.name,
         esm_layer=int(getattr(cfg.dataset, "esm_layer", 33)),
         graph_type=cfg.graph.graph_type,
+        mionic_cfg=mionic_cfg_dict(cfg),
+        esm650m_dir=getattr(set_cfg, "esm650m_dir", None),
     )
     if not graphs:
         return None, None
@@ -237,7 +239,8 @@ def infer_one_pdb_for_all_models(
     for batch in loader:
         batch = batch.to(device)
         for mi, m in enumerate(models):
-            logits = m(batch.x, batch.edge_index, batch.batch)
+            logits = m(batch.x, batch.edge_index, batch.batch,
+                       mionic=getattr(batch, "mionic", None))
             p = F.softmax(logits, dim=1)[:, 1].detach().cpu().numpy()
             probs_per_model[mi].extend(p.tolist())
 

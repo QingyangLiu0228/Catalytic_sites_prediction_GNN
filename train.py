@@ -16,7 +16,7 @@ the GNN port deliberately does not. One GPU, multi-seed loop is sequential.
 Per-seed outputs land in:
     Results/run_seed<seed>/{config,training,train_log,val_log,best_model}_<ts>.{yaml,log,jsonl,pt}
 
-After all seeds finish, Results/summary.json aggregates per-seed best metrics
+After all seeds finish, Results/summary_<ts>.json aggregates per-seed best metrics
 plus mean / std across seeds.
 """
 
@@ -75,7 +75,8 @@ def train_one_epoch(model, loader, optimizer, criterion, device,
         batch = batch.to(device)
         optimizer.zero_grad()
 
-        logits = model(batch.x, batch.edge_index, batch.batch)
+        logits = model(batch.x, batch.edge_index, batch.batch,
+                       mionic=getattr(batch, "mionic", None))
         loss = criterion(logits, batch.y)
 
         # softmax probs of the positive class (col 1) — matches CrossEntropyLoss head
@@ -313,8 +314,9 @@ def run_single_seed(cfg, seed, base_save_dir, device):
 # ============================================================================
 
 def generate_summary(all_results, seeds, save_dir):
-    """Write Results/summary.json with per-seed best metrics + mean/std."""
+    """Write Results/summary_<ts>.json with per-seed best metrics + mean/std."""
     print("\n=== Generating summary ===")
+    summary_stamp = new_run_artifact_stem()
     metrics_by_seed = {}
     all_auprcs, all_aurocs, all_f1s = [], [], []
 
@@ -352,12 +354,13 @@ def generate_summary(all_results, seeds, save_dir):
         }
 
     summary = {
+        "summary_stamp": summary_stamp,
         "seeds": list(seeds),
         "per_seed": metrics_by_seed,
         "mean_std": mean_std,
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
-    summary_path = Path(save_dir) / "summary.json"
+    summary_path = Path(save_dir) / f"summary_{summary_stamp}.json"
     with open(summary_path, "w") as f:
         json.dump(summary, f, indent=2)
     print(f"Summary saved to: {summary_path}")
