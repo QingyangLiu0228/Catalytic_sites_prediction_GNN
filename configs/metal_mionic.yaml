@@ -11,6 +11,7 @@
 
 mionic:
   enabled: true
+  gate: true        # ReZero gate，init 0；false -> revert to normal joint concat
 
 logging:
-  results_dir: Results/metal_mionic
+  results_dir: Results/metal_mionic_gate

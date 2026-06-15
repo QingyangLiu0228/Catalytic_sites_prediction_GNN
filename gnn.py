@@ -145,7 +145,8 @@ class ImprovedGAT(nn.Module):
                  out_channels: int = 2,
                  dropout: float = 0.3,
                  heads: int = 4,
-                 mionic_dim: int = 0):
+                 mionic_dim: int = 0,
+                 use_gate: bool = False):
         super().__init__()
 
         if hidden_channels % heads != 0:
@@ -157,6 +158,14 @@ class ImprovedGAT(nn.Module):
         # M-Ionic metal features are concatenated to the focal-node embedding
         # just before the classifier head. mionic_dim == 0 -> baseline.
         self.mionic_dim = mionic_dim
+
+        # Learnable structure gate (ReZero-style), init 0. The GAT/structure
+        # path starts silent so the classifier must rely on the M-Ionic metal
+        # features; alpha ramps up on its own and is logged as a
+        # structure-vs-metal reliance readout. use_gate=False -> baseline.
+        self.use_gate = use_gate
+        if use_gate:
+            self.gate = nn.Parameter(torch.zeros(1))
 
         self.input_proj = nn.Sequential(
             nn.Linear(in_channels, 1024),
@@ -231,6 +240,10 @@ class ImprovedGAT(nn.Module):
         ])
         x = x[focal_idx]
 
+        # Soft curriculum: scale the structure path by the learnable gate.
+        if self.use_gate:
+            x = self.gate * x
+
         # Late fusion: concat per-focal-residue M-Ionic metal features.
         if self.mionic_dim > 0 and mionic is not None:
             x = torch.cat([x, mionic.to(x.dtype).to(x.device)], dim=1)
@@ -255,9 +268,11 @@ def build_model(cfg) -> nn.Module:
     # explicitly enabled; otherwise mionic_dim == 0 keeps the baseline model
     # architecture (and weights) bit-identical.
     mionic_dim = 0
+    use_gate = False
     mionic_cfg = getattr(cfg, "mionic", None)
     if mionic_cfg is not None and getattr(mionic_cfg, "enabled", False):
         mionic_dim = int(getattr(mionic_cfg, "dim", 0))
+        use_gate = bool(getattr(mionic_cfg, "gate", False))   # gate 仅在 enabled 下生效
 
     common_kwargs = dict(
         in_channels=cfg.model.in_channels,
@@ -265,6 +280,7 @@ def build_model(cfg) -> nn.Module:
         out_channels=cfg.model.out_channels,
         dropout=cfg.model.dropout,
         mionic_dim=mionic_dim,
+        use_gate=use_gate,
     )
     if mtype == "gat":
         return ImprovedGAT(heads=cfg.model.heads, **common_kwargs)

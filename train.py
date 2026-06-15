@@ -167,7 +167,9 @@ def run_single_seed(cfg, seed, base_save_dir, device):
     best_model_path = run_dir / f"best_model_{run_stamp}.pt"
 
     # ---- Build datasets -------------------------------------------------
-    train_ds, val_ds, _test_ds = build_train_val_test_datasets(cfg, seed=rng_for_split)
+    train_ds, val_ds, _ = build_train_val_test_datasets(
+        cfg, seed=rng_for_split, skip_test=True,
+    )
 
     # ---- Model / optimizer / loss --------------------------------------
     model = build_model(cfg).to(device)
@@ -263,6 +265,10 @@ def run_single_seed(cfg, seed, base_save_dir, device):
             f"f1={val_summary['f1']:.4f}  "
             f"n={val_summary['n_samples']}"
         )
+        gate_alpha = (float(model.gate.detach().cpu().item())
+                      if getattr(model, "use_gate", False) else None)
+        if gate_alpha is not None:
+            logger.info(f"  [Gate]  Epoch {epoch+1}/{num_epochs}  alpha={gate_alpha:.4f}")
 
         # ---- checkpoint on epoch-level balanced val AUPRC ---------------
         if (epoch_val_auprc is not None
@@ -282,6 +288,7 @@ def run_single_seed(cfg, seed, base_save_dir, device):
                 "val_n_samples": int(val_summary["n_samples"]),
                 "val_n_pos": int(val_summary["n_pos"]),
                 "val_n_neg": int(val_summary["n_neg"]),
+                "val_gate_alpha": gate_alpha,
             }
             save_dict = {
                 "model_state_dict": copy.deepcopy(model.state_dict()),
