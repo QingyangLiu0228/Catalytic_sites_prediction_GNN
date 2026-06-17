@@ -28,9 +28,9 @@ Pipeline per seed:
          bench_enzyme_nonenzyme_threshold_table_<stamp>.txt
          bench_enzyme_nonenzyme_curves_<stamp>.png
 
-After all seeds finish, write to Results/:
-    benchmark_enzyme_nonenzyme_summary.json   # per-seed + mean/std
-    benchmark_enzyme_nonenzyme_overlay.png    # per-seed ROC + PRC curves overlay
+After all seeds finish, write to Results/ (same stamp as per-seed artifacts):
+    benchmark_enzyme_nonenzyme_summary_<stamp>.json   # per-seed + mean/std
+    benchmark_enzyme_nonenzyme_overlay_<stamp>.png    # per-seed ROC + PRC curves overlay
 
 Usage:
     python benchmark_enzyme_nonenzyme.py --config configs/default.yaml
@@ -184,8 +184,23 @@ def list_accessions_for_set(set_cfg, max_proteins=None) -> list:
 
 def load_model_from_ckpt(cfg, ckpt_path: Path, device) -> torch.nn.Module:
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    state = ckpt["model_state_dict"]
+
+    # Match the classifier head width to the checkpoint so this benchmark works
+    # for both the 2-class baseline and the 3-class catalytic+binding multilabel
+    # head (0=other, 1=catalytic, 2=binding). The catalytic class stays index 1,
+    # so the per-residue softmax(prob)[:, 1] below is unchanged.
+    head_w = state.get("classifier.6.weight")
+    if head_w is not None:
+        ckpt_out = int(head_w.shape[0])
+        if ckpt_out != int(getattr(cfg.model, "out_channels", 2)):
+            print(f"  [info] overriding out_channels "
+                  f"{getattr(cfg.model, 'out_channels', 2)} -> {ckpt_out} "
+                  f"to match checkpoint head")
+            cfg.model.out_channels = ckpt_out
+
     model = build_model(cfg).to(device)
-    model.load_state_dict(ckpt["model_state_dict"])
+    model.load_state_dict(state)
     model.eval()
     return model
 
@@ -238,6 +253,9 @@ def infer_one_pdb_for_all_models(
         batch = batch.to(device)
         for mi, m in enumerate(models):
             logits = m(batch.x, batch.edge_index, batch.batch)
+            # Catalytic class is index 1 for both the 2-class and 3-class
+            # (catalytic + binding) multilabel heads; binding (index 2) is
+            # ignored here since enzyme detection keys off catalytic residues.
             p = F.softmax(logits, dim=1)[:, 1].detach().cpu().numpy()
             probs_per_model[mi].extend(p.tolist())
 
@@ -696,12 +714,15 @@ def run_benchmark(cfg, seed_runs: list, results_dir: Path, device) -> dict:
 
     # ---- Aggregate ----------------------------------------------------
     summary = aggregate_summary(per_seed_results)
-    summary_path = results_dir / "benchmark_enzyme_nonenzyme_summary.json"
+    summary["stamp"] = stamp
+    summary_path = results_dir / f"benchmark_enzyme_nonenzyme_summary_{stamp}.json"
+    overlay_path = results_dir / f"benchmark_enzyme_nonenzyme_overlay_{stamp}.png"
+    summary["summary_file"] = str(summary_path)
+    summary["overlay_file"] = str(overlay_path)
     with open(summary_path, "w") as f:
         json.dump(summary, f, indent=2)
     print(f"\nSummary saved to: {summary_path}")
 
-    overlay_path = results_dir / "benchmark_enzyme_nonenzyme_overlay.png"
     plot_overlay(per_seed_results, summary["mean_std"], overlay_path)
 
     print("\n=== Aggregate ===")

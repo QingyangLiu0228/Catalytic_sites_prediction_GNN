@@ -78,10 +78,11 @@ def train_one_epoch(model, loader, optimizer, criterion, device,
         logits = model(batch.x, batch.edge_index, batch.batch)
         loss = criterion(logits, batch.y)
 
-        # softmax probs of the positive class (col 1) — matches CrossEntropyLoss head
+        # softmax probs of the catalytic class (col 1) — matches CrossEntropyLoss head
         probs = torch.softmax(logits, dim=1)[:, 1]
         preds = (probs > threshold).long()
-        labels = batch.y
+        # Metrics are catalytic-vs-rest: binarize 3-class labels (binding -> negative)
+        labels = (batch.y == 1).long()
 
         loss.backward()
         optimizer.step()
@@ -166,14 +167,24 @@ def run_single_seed(cfg, seed, base_save_dir, device):
     best_model_path = run_dir / f"best_model_{run_stamp}.pt"
 
     # ---- Build datasets -------------------------------------------------
-    train_ds, val_ds, _test_ds = build_train_val_test_datasets(cfg, seed=rng_for_split)
+    train_ds, val_ds, _test_ds = build_train_val_test_datasets(
+        cfg, seed=rng_for_split, skip_test=True,
+    )
 
     # ---- Model / optimizer / loss --------------------------------------
     model = build_model(cfg).to(device)
 
-    class_weights = torch.tensor(
-        [1.0, float(cfg.training.pos_weight)], dtype=torch.float32,
-    ).to(device)
+    out_channels = int(getattr(cfg.model, "out_channels", 2))
+    if out_channels == 3:
+        class_weights = torch.tensor(
+            [1.0, float(cfg.training.pos_weight),
+             float(getattr(cfg.training, "bind_weight", 1.0))],
+            dtype=torch.float32,
+        ).to(device)
+    else:
+        class_weights = torch.tensor(
+            [1.0, float(cfg.training.pos_weight)], dtype=torch.float32,
+        ).to(device)
     criterion = nn.CrossEntropyLoss(weight=class_weights)
 
     optimizer = torch.optim.Adam(
@@ -189,6 +200,7 @@ def run_single_seed(cfg, seed, base_save_dir, device):
 
     threshold = float(cfg.training.threshold)
     k_neg = int(cfg.training.k_neg)
+    k_bind = int(getattr(cfg.training, "k_bind", 0)) if out_channels == 3 else 0
     num_epochs = int(cfg.training.num_epochs)
 
     print(f"\nTraining on : {device}")
@@ -205,11 +217,11 @@ def run_single_seed(cfg, seed, base_save_dir, device):
         # train uses `seed`, val uses `seed + 1000` (mirrors the CNN sibling)
         balanced_train = make_balanced_dataset(
             train_ds, k_neg=k_neg, seed=seed + epoch * 7919,
-            shuffle=True, verbose=False,
+            shuffle=True, verbose=False, k_bind=k_bind,
         )
         balanced_val = make_balanced_dataset(
             val_ds, k_neg=k_neg, seed=seed + 1000,
-            shuffle=True, verbose=False,
+            shuffle=True, verbose=False, k_bind=k_bind,
         )
 
         if not balanced_train or not balanced_val:

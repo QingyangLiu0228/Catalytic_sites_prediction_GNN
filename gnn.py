@@ -11,10 +11,12 @@ Both share:
     Input projection 2560 -> 1024 -> 512 -> hidden_channels
     4 graph-conv layers with BN + residual + dropout
     Focal-node extraction (local index 0 of every subgraph)
-    MLP classifier  hidden -> hidden/2 -> hidden/4 -> 2
+    MLP classifier  hidden -> hidden/2 -> hidden/4 -> out_channels
 
-The forward signature is forward(x, edge_index, batch) -> [num_graphs, 2]
-(2-class logits; we use CrossEntropyLoss with class_weights downstream).
+The forward signature is forward(x, edge_index, batch) -> [num_graphs, out_channels]
+(out_channels logits; we use CrossEntropyLoss with class_weights downstream).
+out_channels=2 is catalytic-vs-rest; out_channels=3 adds a binding class
+(0=other, 1=catalytic, 2=binding).
 
 The focal-node extraction here uses the same Python-loop strategy as the
 original notebook -- intentional, per the v3 plan.

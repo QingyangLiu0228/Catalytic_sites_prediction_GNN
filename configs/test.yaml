@@ -20,12 +20,12 @@
 # Only the test split matters for test.py (train/val are skipped via test_only=True).
 # Override esm_layer here if your test ESM dump is layer 33 vs 36.
 dataset:
-  esm_layer: 36
+  esm_layer: 33
 
   test:
-    pdb_dir:   /data/data3/conglab/s441865/dataset/setB_test/
-    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setB_test_3B36/
-    label_csv: /data/data3/conglab/s441865/dataset/setB_test_catalytic_sites.csv
+    pdb_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_test/
+    esm_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/esm2_embedding_setB_Test/
+    label_csv: /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_test_catalytic_sites.csv
     label_sep: ","
     label_has_header: true
     name: setB
@@ -40,7 +40,7 @@ model:
   model_type: gat
   in_channels: 2560
   hidden_channels: 128
-  out_channels: 2
+  out_channels: 3        # must match the (now 3-class) checkpoint
   dropout: 0.3
   heads: 4
 
@@ -50,10 +50,12 @@ training:
   threshold: 0.5         # threshold-based metrics; AUROC/AUPRC are threshold-free
   k_neg: 10              # negatives per positive in the 'balanced' test subset
   pos_weight: 20.0       # only used to build the loss for reporting
+  bind_weight: 5.0       # binding-class CE weight (only used to build the loss)
+  k_bind: 1              # binding per catalytic in the balanced subset (no effect on setB)
 
 # ---- Logging --------------------------------------------------------------
 logging:
-  results_dir: Results
+  results_dir: Results/multi_label
 
 # ---- Debug ----------------------------------------------------------------
 debug:

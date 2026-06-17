@@ -14,17 +14,31 @@ Outputs in run_dir:
     test_predictions_balanced_<ts>.jsonl      # per-sample predictions (balanced)
     test_predictions_full_<ts>.jsonl          # per-sample predictions (full)
     test_threshold_table_<ts>.txt             # TP/FP/TN/FN/Prec/Rec/F1 @ many thresholds
+    test_curves_balanced_<ts>.png             # ROC + PRC (balanced)
+    test_curves_full_<ts>.png                 # ROC + PRC (full)
+
+When multiple run_seed* dirs are evaluated, also writes:
+    <results_dir>/test_overlay_balanced_<ts>.png
+    <results_dir>/test_overlay_full_<ts>.png
 """
 
 import argparse
 import json
-import random
-from datetime import datetime
+import re
 from pathlib import Path
 
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import torch.nn as nn
+from sklearn.metrics import (
+    average_precision_score,
+    precision_recall_curve,
+    roc_auc_score,
+    roc_curve,
+)
 from torch_geometric.loader import DataLoader
 
 from data import (
@@ -37,7 +51,6 @@ from utils import (
     dict_to_namespace,
     find_latest_best_model,
     load_config,
-    namespace_to_dict,
     new_run_artifact_stem,
     set_seed,
     setup_logging,
@@ -66,9 +79,9 @@ def write_predictions_jsonl(model, loader, device, out_path, threshold: float):
             batch = batch.to(device)
             logits = model(batch.x, batch.edge_index, batch.batch)
             probs = torch.softmax(logits, dim=1)[:, 1].cpu().tolist()
-            labels = batch.y.cpu().tolist()
+            # catalytic-vs-rest: binarize 3-class labels (binding -> negative)
+            labels = (batch.y == 1).long().cpu().tolist()
 
-            # PyG batch attribute access
             protein_ids = batch.protein_id
             pdb4_list = getattr(batch, "pdb_4letter", None) or protein_ids
             chains = batch.chain
@@ -148,6 +161,157 @@ def collect_probs_labels_from_jsonl(pred_jsonl) -> tuple:
 
 
 # ============================================================================
+# Curves + plotting
+# ============================================================================
+
+_SEED_DIR_RE = re.compile(r"^run_seed(-?\d+)$")
+
+
+def compute_curves_and_metrics(y_true: np.ndarray, y_score: np.ndarray) -> dict:
+    """ROC+PRC curves + AUROC + AUPRC. NaN for AUROC/AUPRC if a class is absent."""
+    out = {}
+    try:
+        fpr, tpr, _ = roc_curve(y_true, y_score)
+        out["fpr"] = fpr.tolist()
+        out["tpr"] = tpr.tolist()
+        out["auroc"] = float(roc_auc_score(y_true, y_score))
+    except Exception as e:
+        print(f"  [WARN] ROC failed: {e}")
+        out["fpr"], out["tpr"], out["auroc"] = [], [], float("nan")
+    try:
+        prec, rec, _ = precision_recall_curve(y_true, y_score)
+        out["precision"] = prec.tolist()
+        out["recall"] = rec.tolist()
+        out["auprc"] = float(average_precision_score(y_true, y_score))
+    except Exception as e:
+        print(f"  [WARN] PRC failed: {e}")
+        out["precision"], out["recall"], out["auprc"] = [], [], float("nan")
+    out["baseline"] = float(np.mean(y_true)) if len(y_true) else float("nan")
+    return out
+
+
+def plot_per_seed_curves(
+    curves: dict,
+    seed: int,
+    out_path: Path,
+    distribution: str,
+) -> None:
+    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+
+    if curves["fpr"] and curves["tpr"]:
+        axes[0].plot(curves["fpr"], curves["tpr"], color="#2563EB", lw=2,
+                     label=f"AUROC = {curves['auroc']:.4f}")
+    axes[0].plot([0, 1], [0, 1], color="gray", lw=1, linestyle="--", label="Random")
+    axes[0].set_xlabel("False Positive Rate")
+    axes[0].set_ylabel("True Positive Rate")
+    axes[0].set_title(f"Seed {seed} — ROC ({distribution})")
+    axes[0].set_xlim(-0.01, 1.01)
+    axes[0].set_ylim(-0.01, 1.01)
+    axes[0].legend(loc="lower right")
+    axes[0].grid(True, alpha=0.3)
+
+    if curves["recall"] and curves["precision"]:
+        axes[1].plot(curves["recall"], curves["precision"], color="#DC2626", lw=2,
+                     label=f"AUPRC = {curves['auprc']:.4f}")
+    axes[1].axhline(y=curves["baseline"], color="gray", lw=1, linestyle="--",
+                    label=f"Baseline = {curves['baseline']:.3f}")
+    axes[1].set_xlabel("Recall")
+    axes[1].set_ylabel("Precision")
+    axes[1].set_title(f"Seed {seed} — PRC ({distribution})")
+    axes[1].set_xlim(-0.01, 1.01)
+    axes[1].set_ylim(-0.01, 1.01)
+    axes[1].legend(loc="upper right")
+    axes[1].grid(True, alpha=0.3)
+
+    fig.suptitle(
+        f"Residue-level catalytic site test — seed {seed} ({distribution})",
+        fontsize=13, fontweight="bold",
+    )
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    print(f"  Saved curves: {out_path}")
+
+
+def plot_overlay(
+    per_seed_curves: list,
+    mean_std: dict,
+    out_path: Path,
+    distribution: str,
+) -> None:
+    """Overlay every seed's ROC and PRC curves on one figure."""
+    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+    cmap = plt.get_cmap("tab10")
+
+    for i, item in enumerate(per_seed_curves):
+        seed = item["seed"]
+        c = item["curves"]
+        color = cmap(i % 10)
+
+        if c["fpr"] and c["tpr"]:
+            axes[0].plot(c["fpr"], c["tpr"], lw=1.8, alpha=0.85, color=color,
+                         label=f"seed={seed}  AUROC={c['auroc']:.4f}")
+        if c["recall"] and c["precision"]:
+            axes[1].plot(c["recall"], c["precision"], lw=1.8, alpha=0.85, color=color,
+                         label=f"seed={seed}  AUPRC={c['auprc']:.4f}")
+
+    axes[0].plot([0, 1], [0, 1], color="gray", lw=1, linestyle="--")
+    axes[0].set_xlabel("False Positive Rate")
+    axes[0].set_ylabel("True Positive Rate")
+    axes[0].set_title(f"ROC overlay ({distribution})")
+    axes[0].set_xlim(-0.01, 1.01)
+    axes[0].set_ylim(-0.01, 1.01)
+    axes[0].legend(loc="lower right", fontsize=9)
+    axes[0].grid(True, alpha=0.3)
+
+    if per_seed_curves:
+        baseline = per_seed_curves[0]["curves"]["baseline"]
+        axes[1].axhline(y=baseline, color="gray", lw=1, linestyle="--",
+                        label=f"Baseline = {baseline:.3f}")
+    axes[1].set_xlabel("Recall")
+    axes[1].set_ylabel("Precision")
+    axes[1].set_title(f"PRC overlay ({distribution})")
+    axes[1].set_xlim(-0.01, 1.01)
+    axes[1].set_ylim(-0.01, 1.01)
+    axes[1].legend(loc="upper right", fontsize=9)
+    axes[1].grid(True, alpha=0.3)
+
+    title = f"Residue-level catalytic site test — multi-seed overlay ({distribution})"
+    if mean_std:
+        parts = []
+        if "auroc" in mean_std:
+            parts.append(
+                f"AUROC = {mean_std['auroc']['mean']:.4f} +/- "
+                f"{mean_std['auroc']['std']:.4f}"
+            )
+        if "auprc" in mean_std:
+            parts.append(
+                f"AUPRC = {mean_std['auprc']['mean']:.4f} +/- "
+                f"{mean_std['auprc']['std']:.4f}"
+            )
+        if parts:
+            title += "\n" + "   |   ".join(parts)
+    fig.suptitle(title, fontsize=13, fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    print(f"Saved multi-seed overlay: {out_path}")
+
+
+def _mean_std_from_curves(per_seed_curves: list) -> dict:
+    aurocs = [c["curves"]["auroc"] for c in per_seed_curves
+              if not np.isnan(c["curves"]["auroc"])]
+    auprcs = [c["curves"]["auprc"] for c in per_seed_curves
+              if not np.isnan(c["curves"]["auprc"])]
+    mean_std = {}
+    if aurocs:
+        mean_std["auroc"] = {"mean": float(np.mean(aurocs)), "std": float(np.std(aurocs))}
+    if auprcs:
+        mean_std["auprc"] = {"mean": float(np.mean(auprcs)), "std": float(np.std(auprcs))}
+    return mean_std
+
+
+# ============================================================================
 # Main test routine
 # ============================================================================
 
@@ -158,10 +322,8 @@ def run_test(cfg, ckpt_path, run_dir, device, eval_seed: int = 999):
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    # Use the timestamp from the ckpt so all test artifacts share a stem
     test_stamp = stamp_from_ckpt_path(ckpt_path)
 
-    # If a test_log already exists for this stamp (re-running test), bump stamp
     test_log_path = run_dir / f"test_log_{test_stamp}.jsonl"
     if test_log_path.exists():
         test_stamp = new_run_artifact_stem()
@@ -173,14 +335,12 @@ def run_test(cfg, ckpt_path, run_dir, device, eval_seed: int = 999):
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     seed = int(ckpt.get("seed", 0))
 
-    # Build model from current config (assumed compatible with checkpoint)
     model = build_model(cfg).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
     print(f"  Loaded model: epoch={ckpt.get('epoch')}  "
           f"val_auprc={ckpt.get('val_auprc')}")
 
-    # Build test dataset only (skip the expensive train/val rebuild)
     set_seed(seed)
     _train_ds, _val_ds, test_ds = build_train_val_test_datasets(
         cfg, seed=seed, test_only=True,
@@ -192,11 +352,20 @@ def run_test(cfg, ckpt_path, run_dir, device, eval_seed: int = 999):
 
     threshold = float(cfg.training.threshold)
     k_neg = int(cfg.training.k_neg)
+    out_channels = int(getattr(cfg.model, "out_channels", 2))
+    k_bind = int(getattr(cfg.training, "k_bind", 0)) if out_channels == 3 else 0
 
-    criterion = nn.CrossEntropyLoss(
-        weight=torch.tensor([1.0, float(cfg.training.pos_weight)],
-                            dtype=torch.float32).to(device)
-    )
+    if out_channels == 3:
+        loss_weight = torch.tensor(
+            [1.0, float(cfg.training.pos_weight),
+             float(getattr(cfg.training, "bind_weight", 1.0))],
+            dtype=torch.float32,
+        ).to(device)
+    else:
+        loss_weight = torch.tensor(
+            [1.0, float(cfg.training.pos_weight)], dtype=torch.float32,
+        ).to(device)
+    criterion = nn.CrossEntropyLoss(weight=loss_weight)
 
     test_pred_balanced_path = run_dir / f"test_predictions_balanced_{test_stamp}.jsonl"
     test_pred_full_path = run_dir / f"test_predictions_full_{test_stamp}.jsonl"
@@ -205,8 +374,10 @@ def run_test(cfg, ckpt_path, run_dir, device, eval_seed: int = 999):
     print("\n=== Test: balanced (1:k_neg) ===")
     balanced_test = make_balanced_dataset(
         test_ds, k_neg=k_neg, seed=eval_seed,
-        shuffle=False, verbose=True,
+        shuffle=False, verbose=True, k_bind=k_bind,
     )
+    bal_summary = None
+    curves_balanced = None
     if balanced_test:
         balanced_loader = DataLoader(
             balanced_test,
@@ -227,12 +398,11 @@ def run_test(cfg, ckpt_path, run_dir, device, eval_seed: int = 999):
                                 test_pred_balanced_path, threshold=threshold)
     else:
         print("  Balanced subset is empty -- skipping.")
-        bal_summary = None
 
     # ---- 2) full distribution -----------------------------------------
     print("\n=== Test: full distribution ===")
     full_loader = DataLoader(
-        test_ds.graphs,  # whole list, no down-sampling
+        test_ds.graphs,
         batch_size=int(cfg.training.test_batch_size),
         shuffle=False,
     )
@@ -278,13 +448,36 @@ def run_test(cfg, ckpt_path, run_dir, device, eval_seed: int = 999):
     table_path.write_text(table_text + "\n")
     print(f"\nWrote: {table_path}")
 
+    # ---- ROC / PRC curves ---------------------------------------------
+    curves_full = compute_curves_and_metrics(labels_f, probs_f)
+    plot_per_seed_curves(
+        curves_full, seed=seed,
+        out_path=run_dir / f"test_curves_full_{test_stamp}.png",
+        distribution="full",
+    )
+
+    curves_balanced_path = None
+    if bal_summary is not None:
+        curves_balanced = compute_curves_and_metrics(labels_b, probs_b)
+        curves_balanced_path = run_dir / f"test_curves_balanced_{test_stamp}.png"
+        plot_per_seed_curves(
+            curves_balanced, seed=seed,
+            out_path=curves_balanced_path,
+            distribution=f"balanced 1:{k_neg}",
+        )
+
     return {
+        "seed": seed,
+        "curves_balanced": curves_balanced,
+        "curves_full": curves_full,
         "balanced": bal_summary,
         "full": full_summary,
         "test_log": str(test_log_path),
         "test_predictions_balanced": str(test_pred_balanced_path),
         "test_predictions_full": str(test_pred_full_path),
         "test_threshold_table": str(table_path),
+        "test_curves_full": str(run_dir / f"test_curves_full_{test_stamp}.png"),
+        "test_curves_balanced": str(curves_balanced_path) if curves_balanced_path else None,
     }
 
 
@@ -300,30 +493,79 @@ def main():
                         help="YAML config (typically the same one you trained with)")
     parser.add_argument("--run_dir", type=str, default=None,
                         help="Results/run_seed<seed>/  (we'll pick the latest best_model_*.pt)")
+    parser.add_argument("--run_dirs", type=str, nargs="*", default=None,
+                        help="Multiple Results/run_seed*/ for a multi-seed overlay. "
+                             "If omitted (and no --run_dir/--ckpt), every "
+                             "Results/run_seed*/ with a best_model_*.pt is used.")
+    parser.add_argument("--results_dir", type=str, default=None,
+                        help="Override cfg.logging.results_dir (where the overlay is written).")
     parser.add_argument("--ckpt", type=str, default=None,
                         help="Explicit path to a best_model_*.pt (overrides --run_dir)")
     parser.add_argument("--eval_seed", type=int, default=999,
                         help="Seed used only to draw the balanced test subset")
     args = parser.parse_args()
 
-    if args.run_dir is None and args.ckpt is None:
-        parser.error("Provide --run_dir or --ckpt")
-
-    if args.ckpt is not None:
-        ckpt_path = Path(args.ckpt)
-        run_dir = ckpt_path.parent
-    else:
-        run_dir = Path(args.run_dir)
-        ckpt_path = find_latest_best_model(run_dir)
-        print(f"[test] Using latest checkpoint in {run_dir}: {ckpt_path.name}")
-
     cfg_dict = load_config(args.config)
     cfg = dict_to_namespace(cfg_dict)
+
+    results_dir = Path(args.results_dir or cfg.logging.results_dir)
+
+    runs = []
+    if args.ckpt is not None:
+        ckpt_path = Path(args.ckpt)
+        runs.append((ckpt_path.parent, ckpt_path))
+    elif args.run_dir is not None:
+        run_dir = Path(args.run_dir)
+        runs.append((run_dir, find_latest_best_model(run_dir)))
+    else:
+        if args.run_dirs:
+            run_dirs = [Path(r) for r in args.run_dirs]
+        else:
+            run_dirs = sorted(
+                p for p in results_dir.iterdir()
+                if p.is_dir() and _SEED_DIR_RE.match(p.name)
+            )
+        for run_dir in run_dirs:
+            try:
+                runs.append((run_dir, find_latest_best_model(run_dir)))
+            except FileNotFoundError as e:
+                print(f"  [WARN] {run_dir.name}: {e}")
+
+    if not runs:
+        parser.error("No checkpoints found. Provide --run_dir, --ckpt, --run_dirs, "
+                     "or ensure Results/run_seed*/ contain best_model_*.pt")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
 
-    run_test(cfg, ckpt_path, run_dir, device, eval_seed=args.eval_seed)
+    per_seed_balanced = []
+    per_seed_full = []
+    for run_dir, ckpt_path in runs:
+        print(f"\n[test] {run_dir}: {ckpt_path.name}")
+        res = run_test(cfg, ckpt_path, run_dir, device, eval_seed=args.eval_seed)
+        if res["curves_balanced"] is not None:
+            per_seed_balanced.append({"seed": res["seed"], "curves": res["curves_balanced"]})
+        per_seed_full.append({"seed": res["seed"], "curves": res["curves_full"]})
+
+    if len(runs) > 1:
+        results_dir.mkdir(parents=True, exist_ok=True)
+        overlay_stamp = new_run_artifact_stem()
+        overlay_full_path = results_dir / f"test_overlay_full_{overlay_stamp}.png"
+        plot_overlay(
+            per_seed_full,
+            _mean_std_from_curves(per_seed_full),
+            overlay_full_path,
+            distribution="full",
+        )
+        if per_seed_balanced:
+            overlay_balanced_path = results_dir / f"test_overlay_balanced_{overlay_stamp}.png"
+            plot_overlay(
+                per_seed_balanced,
+                _mean_std_from_curves(per_seed_balanced),
+                overlay_balanced_path,
+                distribution="balanced",
+            )
+
     print("\nTest completed.")
 
 

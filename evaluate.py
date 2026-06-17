@@ -143,7 +143,8 @@ def evaluate_full(model,
 
         probs = F.softmax(logits, dim=1)[:, 1]
         preds = (probs > threshold).long()
-        labels = batch.y
+        # Metrics are catalytic-vs-rest: binarize 3-class labels (binding -> negative)
+        labels = (batch.y == 1).long()
 
         bs = int(labels.size(0))
         loss_sum += float(loss.item()) * bs

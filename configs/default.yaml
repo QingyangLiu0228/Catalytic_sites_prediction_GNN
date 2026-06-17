@@ -14,26 +14,32 @@ dataset:
   # val / test / benchmark). Many ``*_3B36`` dumps only store layer 36;
   # ``code/esm2_embeddings_setB/`` typically stores only layer 33 — use
   # ``esm_layer: 33`` when training on that path, or override in a small yaml.
-  esm_layer: 36
+  esm_layer: 33
 
   setA:
-    pdb_dir:   /data/data3/conglab/s441865/prepare_mcat_training/step12_pdbs/
-    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setA_train_3B36/
-    label_csv: /data/data3/conglab/s441865/prepare_mcat_training/step12_catalytic_sites
+    pdb_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/prepare_mcat_training/step12_pdbs/
+    esm_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/esm2_embeddings_fasta/
+    label_csv: /project/SCCC/Cong_lab/s441865/Catalytic/prepare_mcat_training/step12_catalytic_sites
     label_sep: "\t"
     label_has_header: false
+    # Binding-site labels (class 2). Same pdb_chain<TAB>pos<TAB>AA format as the
+    # catalytic label file. Mapped to PDB label coordinates (step14, NOT step13).
+    # Set binding_label_csv: null to disable binding (falls back to 2-class).
+    binding_label_csv: /project/SCCC/Cong_lab/s441865/Catalytic/prepare_mcat_training/step14_setA_binding_sites.txt
+    binding_label_sep: "\t"
+    binding_label_has_header: false
 
   setB:
-    pdb_dir:   /data/data3/conglab/s441865/dataset/setB_train/
-    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setB_train_3B36/
-    label_csv: /data/data3/conglab/s441865/dataset/setB_train_catalytic_sites.csv
+    pdb_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_train/
+    esm_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/code/esm2_embeddings_setB/
+    label_csv: /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_train_catalytic_sites.csv
     label_sep: ","
     label_has_header: true
 
   test:
-    pdb_dir:   /data/data3/conglab/s441865/dataset/setB_test/
-    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setB_test_3B36/
-    label_csv: /data/data3/conglab/s441865/dataset/setB_test_catalytic_sites.csv
+    pdb_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_test/
+    esm_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/esm2_embedding_setB_Test/
+    label_csv: /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_test_catalytic_sites.csv
     label_sep: ","
     label_has_header: true
     name: setB          # filename convention used inside the test set
@@ -48,7 +54,7 @@ model:
   model_type: gat       # gat | gcn
   in_channels: 2560
   hidden_channels: 128
-  out_channels: 2
+  out_channels: 3       # 0=other, 1=catalytic, 2=binding (set 2 to disable binding)
   dropout: 0.3
   heads: 4              # ignored for GCN
 
@@ -62,13 +68,15 @@ training:
   lr: 1.0e-3
   weight_decay: 1.0e-4
   k_neg: 10
-  pos_weight: 20.0
+  pos_weight: 20.0      # CE weight for catalytic class (class 1)
+  bind_weight: 5.0      # CE weight for binding class (class 2); ignored if out_channels==2
+  k_bind: 10             # binding residues sampled per catalytic positive (3-way balance)
   val_split: 0.1        # protein-level
   threshold: 0.5
 
 # ---- Logging -------------------------------------------------------------
 logging:
-  results_dir: Results
+  results_dir: Results/multi_label
   log_every_n_batches: 10
 
 # ---- Enzyme vs non-enzyme protein-level benchmark ------------------------
@@ -78,17 +86,14 @@ logging:
 benchmark:
   enzyme:
     name: setB              # filename convention: <acc>.pdb + sp|<acc>|esm.pt, chain A
-    pdb_dir:   /data/data3/conglab/s441865/dataset/setB_test/
-    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_setB_test_3B36/
-    fasta:     /data/data3/conglab/s441865/dataset/setB_test.fasta   # null = use all .pdb in pdb_dir
+    pdb_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_test/
+    esm_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/code/esm2_embeddings_setB/
+    fasta:     /project/SCCC/Cong_lab/s441865/Catalytic/dataset/setB_test.fasta   # null = use all .pdb in pdb_dir
   non_enzyme:
     name: setB
-    pdb_dir:   /data/data1/conglab/qcong/for/rongqing/prepare_uniprot_training/step17_pdbs/
-    # On-disk files here are typically layer 33 only. If ``dataset.esm_layer`` is 36,
-    # either generate layer-36 ESM for this set or pass a YAML override with ``esm_layer: 33``
-    # plus matching ``esm_dir`` paths for *all* benchmark splits (enzyme + non-enzyme).
-    esm_dir:   /data/data3/conglab/s441865/dataset/esm2_embeddings_non_enzyme_3B36/
-    fasta:     /data/data1/conglab/qcong/for/rongqing/prepare_uniprot_training/step14_sample_seqs.fa
+    pdb_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/step17_pdbs/
+    esm_dir:   /project/SCCC/Cong_lab/s441865/Catalytic/dataset/esm2_embedding_not_enzyme/
+    fasta:     /project/SCCC/Cong_lab/s441865/Catalytic/dataset/step14_sample_seqs.fa
   batch_size: 64
   thresholds: [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80,
                0.90, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99]

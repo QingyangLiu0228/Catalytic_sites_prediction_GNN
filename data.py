@@ -161,12 +161,15 @@ def build_residue_graph(pdb_file: str,
                         esm_dir: str,
                         dataset_name: str,
                         esm_layer: int,
-                        graph_type: str = "full"):
+                        graph_type: str = "full",
+                        binding_dict: dict = None):
     """Build per-residue micro-environment subgraphs for one protein.
 
     Args:
         pdb_file:          filename (e.g. "1abc_A.pdb")
         label_dict:        {res_num: 1, ...} for catalytic residues
+        binding_dict:      {res_num: 1, ...} for binding residues (class 2).
+                           Catalytic takes priority for residues in both.
         chain:             chain ID
         distance_threshold: CA-CA distance cutoff in Angstroms
         pdb_dir, esm_dir:  paths to PDB and ESM directories
@@ -245,8 +248,14 @@ def build_residue_graph(pdb_file: str,
     # insertion splits). Multiple rows with same ``rid`` share one embedding.
     idx = torch.tensor([r - 1 for r in res_ids], dtype=torch.long)
     node_features = esm_embeddings.float()[idx]  # [N, D]
+    binding_dict = binding_dict or {}
+    # 3-class labels: 1=catalytic, 2=binding, 0=other. Catalytic wins ties.
     labels = torch.tensor(
-        [1 if res_id in label_dict else 0 for res_id in res_ids],
+        [
+            1 if res_id in label_dict
+            else (2 if res_id in binding_dict else 0)
+            for res_id in res_ids
+        ],
         dtype=torch.long,
     )
 
@@ -338,8 +347,10 @@ class ResidueGraphDataset(TorchDataset):
                  esm_dir: str,
                  esm_layer: int,
                  graph_type: str = "full",
-                 verbose: bool = True):
+                 verbose: bool = True,
+                 binding_label_index: dict = None):
         self.dataset_name = dataset_name
+        self.binding_label_index = binding_label_index or {}
         self.pdb_dir = pdb_dir
         self.esm_dir = esm_dir
         self.esm_layer = esm_layer
@@ -373,6 +384,8 @@ class ResidueGraphDataset(TorchDataset):
             cur_id = get_cur_id(pdb_name, dataset_name)
             cat_residues = label_index.get(cur_id, {})
             label_dict = {res_num: 1 for res_num in cat_residues}
+            bind_residues = self.binding_label_index.get(cur_id, {})
+            binding_dict = {res_num: 1 for res_num in bind_residues}
 
             result = build_residue_graph(
                 pdb_file=pdb_file,
@@ -384,6 +397,7 @@ class ResidueGraphDataset(TorchDataset):
                 dataset_name=dataset_name,
                 esm_layer=esm_layer,
                 graph_type=graph_type,
+                binding_dict=binding_dict,
             )
             if result is not None:
                 self.graphs.extend(result)
@@ -396,10 +410,11 @@ class ResidueGraphDataset(TorchDataset):
 
         if verbose:
             n_pos = sum(1 for g in self.graphs if g.y.item() == 1)
-            n_neg = len(self.graphs) - n_pos
+            n_bind = sum(1 for g in self.graphs if g.y.item() == 2)
+            n_neg = len(self.graphs) - n_pos - n_bind
             print(
                 f"  Total subgraphs: {len(self.graphs)}  "
-                f"(pos={n_pos}, neg={n_neg})",
+                f"(catalytic={n_pos}, binding={n_bind}, other={n_neg})",
                 flush=True,
             )
 
@@ -415,36 +430,43 @@ class ResidueGraphDataset(TorchDataset):
 # ============================================================================
 
 def make_balanced_dataset(dataset, k_neg: int, seed: int,
-                          shuffle: bool = True, verbose: bool = True) -> list:
-    """Build a precise 1:k_neg pos:neg list of subgraphs.
+                          shuffle: bool = True, verbose: bool = True,
+                          k_bind: int = 0) -> list:
+    """Build a balanced list of subgraphs anchored on catalytic positives.
 
-    For every positive, exactly k_neg negatives are sampled (without
-    replacement when possible). The result is shuffled if shuffle=True.
+    For every catalytic positive (y==1):
+        - keep the positive,
+        - sample ``k_bind`` binding residues (y==2),
+        - sample ``k_neg`` "other" residues (y==0).
+    Sampling is without replacement when possible. When ``k_bind==0`` or no
+    binding residues exist (e.g. setB test), this reduces to the original
+    1:k_neg catalytic-vs-other balancing.
 
     Args:
         dataset: ResidueGraphDataset (uses .graphs)
-        k_neg:   number of negatives per positive
+        k_neg:   number of "other" (y==0) residues per catalytic positive
         seed:    rng seed (lets train and val use seed / seed+1000 like CNN)
         shuffle: whether to shuffle the final list
         verbose: print summary
+        k_bind:  number of binding (y==2) residues per catalytic positive
 
     Returns:
-        list[Data] of length n_pos * (1 + k_neg).
-        Returns an empty list if either positives or negatives are absent.
+        list[Data]. Returns an empty list if positives or "other" are absent.
     """
     rng = random.Random(seed)
 
     pos_indices = [i for i, g in enumerate(dataset.graphs) if g.y.item() == 1]
     neg_indices = [i for i, g in enumerate(dataset.graphs) if g.y.item() == 0]
+    bind_indices = [i for i, g in enumerate(dataset.graphs) if g.y.item() == 2]
 
     if verbose:
         print(f"  Balanced sampling | seed={seed} | "
-              f"pos available={len(pos_indices)}, neg available={len(neg_indices)}, "
-              f"requested ratio 1:{k_neg}")
+              f"catalytic={len(pos_indices)}, other={len(neg_indices)}, "
+              f"binding={len(bind_indices)}, ratio 1:{k_bind}:{k_neg}")
 
     if len(pos_indices) == 0 or len(neg_indices) == 0:
         if verbose:
-            print("  WARNING: missing positives or negatives — returning [].")
+            print("  WARNING: missing catalytic or other residues — returning [].")
         return []
 
     n_neg_needed = len(pos_indices) * k_neg
@@ -452,11 +474,19 @@ def make_balanced_dataset(dataset, k_neg: int, seed: int,
         sampled_neg = rng.sample(neg_indices, n_neg_needed)
     else:
         if verbose:
-            print(f"  Not enough negatives ({len(neg_indices)}) for "
+            print(f"  Not enough 'other' ({len(neg_indices)}) for "
                   f"{n_neg_needed} needed -- sampling with replacement")
         sampled_neg = rng.choices(neg_indices, k=n_neg_needed)
 
-    selected_indices = pos_indices + sampled_neg
+    sampled_bind = []
+    n_bind_needed = len(pos_indices) * k_bind
+    if n_bind_needed > 0 and len(bind_indices) > 0:
+        if n_bind_needed <= len(bind_indices):
+            sampled_bind = rng.sample(bind_indices, n_bind_needed)
+        else:
+            sampled_bind = rng.choices(bind_indices, k=n_bind_needed)
+
+    selected_indices = pos_indices + sampled_bind + sampled_neg
     if shuffle:
         rng.shuffle(selected_indices)
 
@@ -464,8 +494,10 @@ def make_balanced_dataset(dataset, k_neg: int, seed: int,
 
     if verbose:
         n_pos = sum(1 for g in balanced if g.y.item() == 1)
-        n_neg = len(balanced) - n_pos
-        print(f"  -> {len(balanced)} graphs (pos={n_pos}, neg={n_neg})")
+        n_bind = sum(1 for g in balanced if g.y.item() == 2)
+        n_neg = len(balanced) - n_pos - n_bind
+        print(f"  -> {len(balanced)} graphs "
+              f"(catalytic={n_pos}, binding={n_bind}, other={n_neg})")
 
     return balanced
 
@@ -532,7 +564,8 @@ def _build_test_dataset(cfg):
     return test_ds
 
 
-def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False):
+def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False,
+                                  skip_test: bool = False):
     """Return (train_ds, val_ds, test_ds) given a parsed config namespace.
 
     Honours cfg.debug.enabled / cfg.debug.max_proteins by truncating
@@ -540,6 +573,9 @@ def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False):
 
     If test_only=True, returns (None, None, test_ds) -- skips the expensive
     train/val graph construction. Use this in test.py.
+
+    If skip_test=True, returns (train_ds, val_ds, None) -- skips building the
+    test set. Use this in train.py, which never touches the test split.
     """
     if test_only:
         print("\n=== Building test dataset (test_only=True) ===")
@@ -561,6 +597,8 @@ def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False):
     label_csv = ds_paths.label_csv
     label_sep = ds_paths.label_sep
     label_has_header = ds_paths.label_has_header
+
+    binding_label_csv = getattr(ds_paths, "binding_label_csv", None)
 
     # ---- list pdbs, optionally truncate for debug ----------------------
     all_pdbs = sorted(f for f in os.listdir(pdb_dir) if f.endswith(".pdb"))
@@ -585,6 +623,17 @@ def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False):
     )
     print(f"  Train+Val labels loaded for {len(train_val_label_index)} proteins")
 
+    binding_label_index = {}
+    if binding_label_csv:
+        binding_label_index = load_all_labels(
+            binding_label_csv,
+            sep=getattr(ds_paths, "binding_label_sep", "\t"),
+            has_header=getattr(ds_paths, "binding_label_has_header", False),
+        )
+        print(f"  Binding labels loaded for {len(binding_label_index)} proteins")
+    else:
+        print("  No binding_label_csv configured -- binding class disabled.")
+
     # ---- Build train + val datasets ------------------------------------
     print("\n=== Building train dataset ===")
     train_ds = ResidueGraphDataset(
@@ -597,6 +646,7 @@ def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False):
         esm_layer=esm_layer,
         graph_type=cfg.graph.graph_type,
         verbose=True,
+        binding_label_index=binding_label_index,
     )
 
     print("\n=== Building val dataset ===")
@@ -610,11 +660,16 @@ def build_train_val_test_datasets(cfg, seed: int, test_only: bool = False):
         esm_layer=esm_layer,
         graph_type=cfg.graph.graph_type,
         verbose=True,
+        binding_label_index=binding_label_index,
     )
 
     # ---- Test dataset (always setB-format paths) -----------------------
-    print("\n=== Building test dataset ===")
-    test_ds = _build_test_dataset(cfg)
+    if skip_test:
+        print("\n=== Skipping test dataset (skip_test=True) ===")
+        test_ds = None
+    else:
+        print("\n=== Building test dataset ===")
+        test_ds = _build_test_dataset(cfg)
 
     return train_ds, val_ds, test_ds
 
