@@ -129,6 +129,9 @@ class ImprovedGAT(nn.Module):
     Layers 1-3 use concat=True (heads concatenated) so that
     hidden_channels // heads * heads == hidden_channels, keeping the residual
     dimension stable. Layer 4 uses concat=False (heads averaged).
+
+    forward(..., return_features=True) also returns the focal embedding before
+    the classifier; the default logits-only interface and state keys are unchanged.
     """
 
     def __init__(self,
@@ -185,7 +188,7 @@ class ImprovedGAT(nn.Module):
 
         self.dropout = dropout
 
-    def forward(self, x, edge_index, batch=None):
+    def forward(self, x, edge_index, batch=None, *, return_features=False):
         x = self.input_proj(x)
 
         identity = x
@@ -218,7 +221,8 @@ class ImprovedGAT(nn.Module):
         ])
         x = x[focal_idx]
 
-        return self.classifier(x)
+        logits = self.classifier(x)
+        return (logits, x) if return_features else logits
 
 
 # ============================================================================
@@ -245,3 +249,10 @@ def build_model(cfg) -> nn.Module:
         return ImprovedGNN(**common_kwargs)
     raise ValueError(f"Unknown model_type: {cfg.model.model_type!r}. "
                      f"Expected 'gat' or 'gcn'.")
+
+
+def catalytic_prob(logits, mode: str) -> torch.Tensor:
+    """P(catalytic) per residue: softmax column 1, or sigmoid column 0."""
+    if mode == "multilabel":
+        return torch.sigmoid(logits[:, 0])
+    return F.softmax(logits, dim=1)[:, 1]

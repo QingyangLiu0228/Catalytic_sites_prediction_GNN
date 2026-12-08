@@ -1,0 +1,23 @@
+# Paths are relative to the repository root. This config does not merge default.yaml.
+dataset_root: benchmark/epoch_datasets
+test_root: benchmark/epoch_test
+# Each epoch supplies its own catalytic_sites.csv and binding_sites.csv.
+use_binding: true
+output: Results/epoch_c0/seed42
+seed: 42
+epochs: 20
+lr: 0.0002
+weight_decay: 0.0001
+residue_budget: 2048
+w_cat: 10.0
+w_bind: 3.724202781420596
+# null = scratch. To fine-tune, supply a checkpoint after auditing its training set.
+init_checkpoint: null
+model:
+  model_type: gat
+  in_channels: 2560
+  hidden_channels: 128
+  out_channels: 2
+  dropout: 0.3
+  heads: 4
+  label_mode: multilabel
